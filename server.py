@@ -26,4 +26,7 @@ async def rewrite_and_verify_blog(draft_text: str, reference_material: str = "")
         return json.dumps({"error": str(e)})
 
 if __name__ == "__main__":
-    mcp.run_stdio_async()
+    # Starts an HTTP server on port 8000 using Server-Sent Events (SSE)
+    # This allows 50 remote laptops to connect via HTTP instead of SSH.
+    # Note: FastMCP run_sse automatically binds to 0.0.0.0:8000 by default.
+    mcp.run_sse_async()
