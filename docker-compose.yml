@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  blog-mcp:
+    build: .
+    container_name: blog-mcp-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    # We map a volume for HuggingFace models so that if the container restarts,
+    # it doesn't have to re-download the 400MB NLI model from the internet!
+    volumes:
+      - huggingface-cache:/root/.cache/huggingface
+
+volumes:
+  huggingface-cache:
