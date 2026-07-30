@@ -1,62 +1,58 @@
-import os
 import asyncio
 import logging
-# In a real environment, you would use these to configure RAGAS with Claude
-# from langchain_anthropic import ChatAnthropic
-# from ragas.metrics import faithfulness
-# from ragas import evaluate
-# from datasets import Dataset
+from functools import lru_cache
+
+# Using Cross-Encoder instead of RAGAS
+from sentence_transformers import CrossEncoder
 
 logger = logging.getLogger(__name__)
 
+# We use the singleton pattern again because loading the ML model takes a moment
+# DeBERTa-v3 is the industry standard for NLI (Natural Language Inference)
+@lru_cache(maxsize=1)
+def get_nli_model():
+    # This downloads a ~400MB model on first run, then runs entirely on your local CPU!
+    return CrossEncoder('cross-encoder/nli-deberta-v3-base')
+
 def _check_faithfulness_sync(draft_text: str, reference_material: str) -> dict:
     """
-    Synchronous function for RAGAS.
+    Synchronous function for NLI (Natural Language Inference).
+    It checks if the draft_text is logically entailed by the reference_material.
     """
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise ValueError("ANTHROPIC_API_KEY environment variable is not set. Ragas needs an LLM to grade the text!")
-
-    # SIMULATION OF RAGAS CLAUDE CONFIGURATION:
-    # 
-    # claude_model = ChatAnthropic(model_name="claude-3-sonnet-20240229")
-    # 
-    # data = {
-    #     "question": ["Write a blog based on the reference."],
-    #     "contexts": [[reference_material]],
-    #     "answer": [draft_text]
-    # }
-    # dataset = Dataset.from_dict(data)
-    # result = evaluate(dataset, metrics=[faithfulness], llm=claude_model)
-    # score = result["faithfulness"]
+    model = get_nli_model()
     
-    # Mocking the LLM grading response for now
-    score = 0.92 
+    # NLI models expect a pair of texts: (Premise, Hypothesis)
+    # Premise = The truth (Reference Material)
+    # Hypothesis = The claim (Draft Text)
+    pair = [(reference_material, draft_text)]
+    
+    # The model outputs 3 scores: [Contradiction, Entailment, Neutral]
+    scores = model.predict(pair)[0]
+    
+    contradiction_score = float(scores[0])
+    entailment_score = float(scores[1])
+    neutral_score = float(scores[2])
+    
+    # If entailment is the highest score, the text is faithful!
+    # If contradiction is highest, it hallucinated fake facts.
+    is_faithful = entailment_score > contradiction_score
     
     return {
-        "faithfulness_score": score,
-        "is_faithful": score > 0.7,
-        "hallucinations_detected": 0 if score > 0.7 else 2
+        "faithfulness_score": entailment_score,
+        "contradiction_risk": contradiction_score,
+        "is_faithful": is_faithful,
+        "model_used": "cross-encoder/nli-deberta-v3-base"
     }
 
-async def check_faithfulness(draft_text: str, reference_material: str, max_retries: int = 3) -> dict:
+async def check_faithfulness(draft_text: str, reference_material: str, max_retries: int = 1) -> dict:
     """
-    Async wrapper for RAGAS.
-    Because RAGAS calls an LLM (like Claude) under the hood, we MUST use exponential
-    backoff to handle API rate limits and network latency.
+    Async wrapper for NLI.
+    Because this runs entirely locally on our CPU, we DO NOT need Exponential Backoff!
+    There are no API rate limits. We just run it in a thread so we don't freeze the server.
     """
-    base_delay = 1.0
-
-    for attempt in range(max_retries):
-        try:
-            return await asyncio.to_thread(_check_faithfulness_sync, draft_text, reference_material)
-        except ValueError as ve:
-            return {"error": str(ve)}
-        except Exception as e:
-            if attempt == max_retries - 1:
-                logger.error(f"RAGAS evaluation failed after {max_retries} attempts: {e}")
-                return {"error": f"Faithfulness check failed: {str(e)}"}
-            
-            sleep_time = base_delay * (2 ** attempt)
-            logger.warning(f"LLM API error during RAGAS grading. Retrying in {sleep_time}s...")
-            await asyncio.sleep(sleep_time)
+    try:
+        # Offload the heavy math computation to a background thread
+        return await asyncio.to_thread(_check_faithfulness_sync, draft_text, reference_material)
+    except Exception as e:
+        logger.error(f"NLI evaluation failed: {e}")
+        return {"error": f"Faithfulness check failed: {str(e)}"}
