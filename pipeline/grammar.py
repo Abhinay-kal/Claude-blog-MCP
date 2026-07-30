@@ -1,29 +1,28 @@
 import asyncio
+import logging
 import language_tool_python
 from functools import lru_cache
 
-# We use a singleton pattern here so we don't start a new Java server for every request.
-# With max 5 concurrent users, a single local server instance will easily handle the load.
+logger = logging.getLogger(__name__)
+
 @lru_cache(maxsize=1)
-def get_tool():
-    # Initializes a local LanguageTool server (requires Java to be installed)
-    return language_tool_python.LanguageTool('en-US')
+def get_public_tool():
+    # Uses the public API instead of a local Java server
+    return language_tool_python.LanguageToolPublicAPI('en-US')
 
 def _run_languagetool_sync(text: str) -> dict:
-    """Synchronous function that actually does the heavy lifting."""
-    tool = get_tool()
+    """Synchronous function that calls the public API."""
+    tool = get_public_tool()
     matches = tool.check(text)
     
-    # We can also automatically apply the corrections if we want
     corrected_text = language_tool_python.utils.correct(text, matches)
     
-    # Format the issues for our JSON response
     issues = []
     for match in matches:
         issues.append({
             "message": match.message,
             "context": match.context,
-            "replacements": match.replacements[:3], # Top 3 suggestions
+            "replacements": match.replacements[:3],
             "ruleId": match.ruleId
         })
         
@@ -33,14 +32,27 @@ def _run_languagetool_sync(text: str) -> dict:
         "details": issues
     }
 
-async def check_grammar(text: str) -> dict:
+async def check_grammar(text: str, max_retries: int = 3) -> dict:
     """
-    Async wrapper for LanguageTool.
-    Since LanguageTool is synchronous and computationally heavy, we run it in a separate thread
-    to prevent blocking the main asyncio event loop.
+    Async wrapper for LanguageTool Public API with Exponential Backoff.
+    This strategy helps avoid being permanently blocked if we hit rate limits.
     """
-    # Run the synchronous function in a thread pool
-    try:
-        return await asyncio.to_thread(_run_languagetool_sync, text)
-    except Exception as e:
-        return {"error": f"Grammar check failed: {str(e)}"}
+    base_delay = 2.0  # seconds
+
+    for attempt in range(max_retries):
+        try:
+            return await asyncio.to_thread(_run_languagetool_sync, text)
+        except Exception as e:
+            error_msg = str(e).lower()
+            # If it's a rate limit (HTTP 429) or connection error, we back off and retry
+            if "429" in error_msg or "too many requests" in error_msg or "connection" in error_msg:
+                if attempt == max_retries - 1:
+                    return {"error": "Grammar check failed: Rate limit exceeded after retries."}
+                
+                # Exponential backoff: 2s, 4s, 8s...
+                sleep_time = base_delay * (2 ** attempt)
+                logger.warning(f"LanguageTool rate limit hit. Retrying in {sleep_time} seconds...")
+                await asyncio.sleep(sleep_time)
+            else:
+                # If it's a different error (e.g. invalid text), fail immediately
+                return {"error": f"Grammar check failed: {str(e)}"}
