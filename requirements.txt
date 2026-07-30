@@ -1,0 +1,9 @@
+mcp
+language-tool-python
+google-api-python-client
+tavily-python
+auditnlg
+vaderSentiment
+textblob
+ragas
+aiohttp
